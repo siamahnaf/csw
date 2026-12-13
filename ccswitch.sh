@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-readonly CSW_VERSION="2.9.0"
+readonly CSW_VERSION="3.0.0"
 
 # Repo info (used for update checks)
 readonly CSW_REPO="siamahnaf/csw"

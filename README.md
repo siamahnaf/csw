@@ -54,6 +54,10 @@ curl -fsSL https://raw.githubusercontent.com/siamahnaf/csw/main/install.sh | bas
 Invoke-WebRequest -Uri "https://raw.githubusercontent.com/siamahnaf/csw/main/install-windows.ps1" -OutFile "$env:TEMP\install-windows.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\install-windows.ps1"
 ```
 
+### Continue conversations after switching
+
+Both installers add Claude Code's official `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` setting to `~/.claude/settings.json` (under `env`) if it isn't already there. Without it, the VS Code extension and CLI ask you to copy a conversation into the new account instead of continuing it. The installer backs up your settings to `settings.json.bak` first and leaves a file it can't parse unchanged.
+
 ### Ensure `csw` is on your PATH
 
 **Windows:** The installer adds `%LOCALAPPDATA%\csw` to your user PATH automatically. Restart your terminal after install.

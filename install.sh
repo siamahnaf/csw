@@ -78,6 +78,50 @@ if [[ -z "${installed_version:-}" ]]; then
   installed_version="unknown"
 fi
 
+# ---- Let sessions continue after an account switch ----
+# Claude Code asks before continuing a session that began on another account.
+# CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 (official) turns that prompt off.
+ensure_account_dialog_env() {
+  local key="CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
+  local settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+
+  step "Configuring Claude Code settings..."
+  if ! command -v jq >/dev/null 2>&1; then
+    warn "jq not found; skipped. Add this to $settings yourself:"
+    printf '  %s"env": { "%s": "1" }%s\n' "$BOLD" "$key" "$RESET"
+    return 0
+  fi
+
+  if [[ ! -s "$settings" ]]; then
+    mkdir -p "$(dirname "$settings")"
+    jq -n --arg k "$key" '{env: {($k): "1"}}' > "$settings"
+    success "Created $settings with env.$key=1"
+    return 0
+  fi
+
+  if ! jq -e 'type == "object"' "$settings" >/dev/null 2>&1; then
+    warn "$settings is not valid JSON; left unchanged. Add env.$key=\"1\" yourself."
+    return 0
+  fi
+
+  if [[ "$(jq -r --arg k "$key" '.env[$k] // empty' "$settings")" == "1" ]]; then
+    success "env.$key already set in $settings"
+    return 0
+  fi
+
+  local tmp_settings="$settings.csw-tmp.$$"
+  cp -f "$settings" "$settings.bak"
+  if jq --arg k "$key" '.env = ((.env // {}) + {($k): "1"})' "$settings" > "$tmp_settings" \
+     && jq -e . "$tmp_settings" >/dev/null 2>&1; then
+    mv -f "$tmp_settings" "$settings"
+    success "Added env.$key=1 to $settings (backup: settings.json.bak)"
+  else
+    rm -f "$tmp_settings"
+    warn "Could not update $settings; left unchanged."
+  fi
+}
+ensure_account_dialog_env
+
 hr
 success "Installed:"
 kv "Binary"   "$BIN_DIR/csw"

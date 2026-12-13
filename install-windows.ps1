@@ -104,6 +104,58 @@ if ($currentPath -notlike "*$INSTALL_DIR*") {
     Write-Success "Already in user PATH."
 }
 
+# Let sessions continue after an account switch.
+# Claude Code asks before continuing a session that began on another account.
+# CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 (official) turns that prompt off.
+function Set-AccountDialogEnv {
+    $key       = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"
+    $configDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE ".claude" }
+    $settings  = Join-Path $configDir "settings.json"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    Write-Step "Configuring Claude Code settings..."
+    try {
+        $raw = if (Test-Path $settings) { [System.IO.File]::ReadAllText($settings) } else { "" }
+
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            if (-not (Test-Path $configDir)) { New-Item -ItemType Directory -Path $configDir -Force | Out-Null }
+            $json = "{`n  `"env`": {`n    `"$key`": `"1`"`n  }`n}`n"
+            [System.IO.File]::WriteAllText($settings, $json, $utf8NoBom)
+            Write-Success "Created $settings with env.$key=1"
+            return
+        }
+
+        try { $obj = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $obj = $null }
+        if ($null -eq $obj -or $obj -isnot [System.Management.Automation.PSCustomObject]) {
+            Write-Warn "$settings is not valid JSON; left unchanged. Add env.$key=`"1`" yourself."
+            return
+        }
+
+        if ($null -ne $obj.env -and "$($obj.env.$key)" -eq "1") {
+            Write-Success "env.$key already set in $settings"
+            return
+        }
+
+        if ($null -eq $obj.env) {
+            $obj | Add-Member -NotePropertyName env -NotePropertyValue ([PSCustomObject]@{}) -Force
+        }
+        $obj.env | Add-Member -NotePropertyName $key -NotePropertyValue "1" -Force
+
+        $out = $obj | ConvertTo-Json -Depth 100
+        $null = $out | ConvertFrom-Json -ErrorAction Stop   # sanity check before writing
+
+        Copy-Item $settings "$settings.bak" -Force
+        $tmpSettings = "$settings.csw-tmp"
+        [System.IO.File]::WriteAllText($tmpSettings, $out, $utf8NoBom)
+        Move-Item $tmpSettings $settings -Force
+        Write-Success "Added env.$key=1 to $settings (backup: settings.json.bak)"
+    } catch {
+        Write-Warn "Could not update ${settings}: $_"
+        Write-Warn "Add this yourself: `"env`": { `"$key`": `"1`" }"
+    }
+}
+Set-AccountDialogEnv
+
 Write-Host ""
 Write-HR
 Write-Success "Installed:"
