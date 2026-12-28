@@ -58,6 +58,22 @@ Invoke-WebRequest -Uri "https://raw.githubusercontent.com/siamahnaf/csw/main/ins
 
 Both installers add Claude Code's official `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` setting to `~/.claude/settings.json` (under `env`) if it isn't already there. Without it, the VS Code extension and CLI ask you to copy a conversation into the new account instead of continuing it. The installer backs up your settings to `settings.json.bak` first and leaves a file it can't parse unchanged.
 
+### Global Claude instructions
+
+During install, csw opens a text box already filled with ready-made instructions for Claude, such as "Do not commit or push unless I ask." Claude Code follows them in every project. Edit the text as you like:
+
+| Key | What it does |
+| --- | --- |
+| Type, arrow keys, Backspace | Edit the text |
+| `Ctrl+N` | Add a new line |
+| `Ctrl+K` | Delete the current line |
+| `Enter` | Save |
+| `Ctrl+C` | Skip, change nothing |
+
+They are saved to `~/.claude/CLAUDE.md`, between two `csw:instructions` markers. Anything else in that file is kept, and the previous version is backed up to `CLAUDE.md.bak`. To edit them later, run the installer again; it opens with your saved list. Without a terminal (for example, in CI), this step is skipped.
+
+Uninstalling csw leaves the instructions in place. To remove them, delete the marked block from `CLAUDE.md`.
+
 ### Ensure `csw` is on your PATH
 
 **Windows:** The installer adds `%LOCALAPPDATA%\csw` to your user PATH automatically. Restart your terminal after install.

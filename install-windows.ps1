@@ -156,6 +156,218 @@ function Set-AccountDialogEnv {
 }
 Set-AccountDialogEnv
 
+# Global Claude instructions (CLAUDE.md).
+# Claude Code reads ~/.claude/CLAUDE.md in every project. csw only manages the
+# lines between its two markers; everything else in the file is left alone.
+# Keep this list in sync with install.sh.
+$INSTRUCTION_PRESETS = @(
+    "Do not install any package, app, extension, etc. without asking the user.",
+    "Write code that follows the existing code style.",
+    "Do not generate or migrate database schema changes.",
+    "Do not run any query on database data unless I ask.",
+    "Do not write code when you are confused; ask for details first.",
+    "Do not commit or push unless I ask.",
+    "Ask before deleting files, dropping data, or running anything else that is hard to undo.",
+    "If a request is unclear in a way that would change the result, ask me before starting.",
+    "Ask before adding a new dependency.",
+    "Ask before creating a private package.",
+    "Keep code comments to one short line or less. Do not add big multi-line comments."
+)
+
+# Text box in the console. Edits $Lines in place.
+# Returns $true when saved with Enter, $false when skipped with Ctrl+C.
+function Edit-Lines {
+    param([System.Collections.Generic.List[string]]$Lines)
+
+    $width = [Math]::Max(10, [Console]::WindowWidth - 7)
+    $view  = [Math]::Max(3, [Console]::WindowHeight - 7)
+    $cy = $Lines.Count - 1; $cx = $Lines[$cy].Length
+    $first = 0; $drawn = 1; $originTop = [Console]::CursorTop
+    $oldCtrlC = [Console]::TreatControlCAsInput
+    [Console]::TreatControlCAsInput = $true
+
+    try {
+        while ($true) {
+            # Word-wrap every line, then draw the part that fits around the cursor.
+            $rows = New-Object System.Collections.Generic.List[string]
+            $want = 0; $col = 0
+            for ($i = 0; $i -lt $Lines.Count; $i++) {
+                $text = $Lines[$i]; $start = 0; $label = "{0,3}. " -f ($i + 1)
+                do {
+                    $len = [Math]::Min($width, $text.Length - $start)
+                    if ($start + $len -lt $text.Length) {
+                        $space = $text.Substring($start, $len).LastIndexOf(" ")
+                        if ($space -ge 0) { $len = $space + 1 }
+                    }
+                    if ($i -eq $cy -and $cx -ge $start) { $want = $rows.Count; $col = $cx - $start + 5 }
+                    $rows.Add($label + $text.Substring($start, $len))
+                    $label = "     "; $start += $len
+                } while ($start -lt $text.Length)
+            }
+            if ($want -lt $first) { $first = $want }
+            if ($want -ge $first + $view) { $first = $want - $view + 1 }
+            if ($first -gt 0 -and $rows.Count - $first -lt $view) { $first = [Math]::Max(0, $rows.Count - $view) }
+            $show = [Math]::Min($view, $rows.Count - $first)
+
+            if ($show -gt $drawn) {
+                # Make room; the console may scroll, so work out the top row again.
+                [Console]::SetCursorPosition(0, $originTop + $drawn - 1)
+                [Console]::Write("`n" * ($show - $drawn))
+                $originTop = [Console]::CursorTop - $show + 1
+            }
+            for ($i = 0; $i -lt [Math]::Max($show, $drawn); $i++) {
+                [Console]::SetCursorPosition(0, $originTop + $i)
+                $rowText = if ($i -lt $show) { $rows[$first + $i] } else { "" }
+                [Console]::Write($rowText.PadRight($width + 5))
+            }
+            $drawn = $show
+            [Console]::SetCursorPosition($col, $originTop + $want - $first)
+
+            # Read one key, plus anything already waiting (a paste), before redrawing.
+            do {
+                $key   = [Console]::ReadKey($true)
+                $ctrl  = ($key.Modifiers -band [ConsoleModifiers]::Control) -ne 0
+                $split = $false; $back = $false; $line = $Lines[$cy]
+
+                if ($ctrl -and $key.Key -eq "C") { return $false }
+                elseif ($key.Key -eq "Enter") {
+                    # Enter with more input waiting is a pasted newline, not a save.
+                    if ($key.Modifiers -eq 0 -and -not [Console]::KeyAvailable) { return $true }
+                    $split = $true
+                }
+                elseif ($ctrl -and $key.Key -eq "N") { $split = $true }
+                elseif ($ctrl -and ($key.Key -eq "K" -or $key.Key -eq "U")) {
+                    $Lines.RemoveAt($cy)
+                    if ($Lines.Count -eq 0) { $Lines.Add("") }
+                    $cy = [Math]::Min($cy, $Lines.Count - 1); $cx = $Lines[$cy].Length
+                }
+                elseif ($key.Key -eq "Home" -or ($ctrl -and $key.Key -eq "A")) { $cx = 0 }
+                elseif ($key.Key -eq "End"  -or ($ctrl -and $key.Key -eq "E")) { $cx = $line.Length }
+                elseif ($key.Key -eq "UpArrow") { if ($cy -gt 0) { $cy-- } }
+                elseif ($key.Key -eq "DownArrow") {
+                    if ($cy -lt $Lines.Count - 1) { $cy++ }
+                    elseif ($line -ne "") { $cx = $line.Length; $split = $true }
+                }
+                elseif ($key.Key -eq "LeftArrow") {
+                    if ($cx -gt 0) { $cx-- } elseif ($cy -gt 0) { $cy--; $cx = $Lines[$cy].Length }
+                }
+                elseif ($key.Key -eq "RightArrow") {
+                    if ($cx -lt $line.Length) { $cx++ } elseif ($cy -lt $Lines.Count - 1) { $cy++; $cx = 0 }
+                }
+                elseif ($key.Key -eq "Backspace") { $back = $true }
+                elseif ($key.Key -eq "Delete") {
+                    if ($cx -lt $line.Length) { $cx++; $back = $true }
+                    elseif ($cy -lt $Lines.Count - 1) { $cy++; $cx = 0; $back = $true }
+                }
+                else {
+                    $c = $key.KeyChar
+                    if ($c -eq "`t") { $c = " " }
+                    if (-not [char]::IsControl($c)) { $Lines[$cy] = $line.Insert($cx, [string]$c); $cx++ }
+                }
+
+                if ($split) {
+                    $Lines[$cy] = $line.Substring(0, $cx)
+                    $Lines.Insert($cy + 1, $line.Substring($cx))
+                    $cy++; $cx = 0
+                }
+                if ($back) {
+                    if ($cx -gt 0) { $Lines[$cy] = $Lines[$cy].Remove($cx - 1, 1); $cx-- }
+                    elseif ($cy -gt 0) {
+                        $cx = $Lines[$cy - 1].Length
+                        $Lines[$cy - 1] += $Lines[$cy]
+                        $Lines.RemoveAt($cy); $cy--
+                    }
+                }
+                $cx = [Math]::Min($cx, $Lines[$cy].Length)
+            } while ([Console]::KeyAvailable)
+        }
+    } finally {
+        [Console]::TreatControlCAsInput = $oldCtrlC
+        [Console]::SetCursorPosition(0, $originTop + $drawn - 1)
+        [Console]::Write("`n`n")
+    }
+}
+
+function Set-GlobalInstructions {
+    $configDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE ".claude" }
+    $file      = Join-Path $configDir "CLAUDE.md"
+    $mStart    = "<!-- csw:instructions:start -->"
+    $mEnd      = "<!-- csw:instructions:end -->"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    Write-Step "Setting global Claude instructions..."
+    if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) {
+        Write-Info "No terminal to ask on; skipped. Run the installer in a terminal to set them."
+        return
+    }
+
+    try {
+        $raw    = if (Test-Path $file) { [System.IO.File]::ReadAllText($file) } else { "" }
+        $starts = [regex]::Matches($raw, "(?m)^" + [regex]::Escape($mStart) + "\r?$")
+        $ends   = [regex]::Matches($raw, "(?m)^" + [regex]::Escape($mEnd) + "\r?$")
+        $hadBlock = $false
+        if ($starts.Count -gt 0 -or $ends.Count -gt 0) {
+            if ($starts.Count -ne 1 -or $ends.Count -ne 1 -or $starts[0].Index -ge $ends[0].Index) {
+                Write-Warn "The csw markers in $file are damaged; left unchanged."
+                return
+            }
+            $hadBlock = $true
+        }
+
+        # On a re-run, start from what was saved last time.
+        $items = New-Object System.Collections.Generic.List[string]
+        if ($hadBlock) {
+            $block = $raw.Substring($starts[0].Index, $ends[0].Index - $starts[0].Index)
+            foreach ($l in ($block -split "\r?\n")) {
+                if ($l.StartsWith("- ")) { $items.Add($l.Substring(2)) }
+            }
+        } else {
+            foreach ($p in $INSTRUCTION_PRESETS) { $items.Add($p) }
+        }
+        $items.Add("")   # empty last line, ready to type on
+
+        Write-Host ""
+        Write-Host "Claude will follow these in every project. Edit, add, or delete lines:"
+        Write-Host "Enter save   Ctrl+N new line   Ctrl+K delete line   Ctrl+C skip" -ForegroundColor DarkGray
+        Write-Host ""
+        if (-not (Edit-Lines -Lines $items)) {
+            Write-Info "Skipped; global instructions unchanged."
+            return
+        }
+
+        $selected = @($items | ForEach-Object { $_.Trim() -replace '^- ', '' } | Where-Object { $_ })
+        if ($selected.Count -eq 0 -and -not $hadBlock) {
+            Write-Info "The list is empty; global instructions unchanged."
+            return
+        }
+
+        $nl = if ($raw.Contains("`r`n") -or $raw -eq "") { "`r`n" } else { "`n" }
+        $newBlock = ""
+        if ($selected.Count -gt 0) {
+            $lines = @($mStart, "# Global instructions", "") + @($selected | ForEach-Object { "- " + $_ }) + @($mEnd)
+            $newBlock = ($lines -join $nl) + $nl
+        }
+        if ($hadBlock) {
+            $after = $raw.Substring($ends[0].Index + $mEnd.Length) -replace '^\r?\n', ''
+            $out   = $raw.Substring(0, $starts[0].Index) + $newBlock + $after
+        } elseif ($raw -ne "") {
+            $gap = if ($raw.EndsWith("`n")) { $nl } else { $nl + $nl }
+            $out = $raw + $gap + $newBlock
+        } else {
+            $out = $newBlock
+        }
+
+        if (Test-Path $file) { Copy-Item $file "$file.bak" -Force }
+        elseif (-not (Test-Path $configDir)) { New-Item -ItemType Directory -Path $configDir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($file, $out, $utf8NoBom)
+        if ($selected.Count -gt 0) { Write-Success "Saved $($selected.Count) global instruction(s) to $file" }
+        else { Write-Success "Removed the csw instructions from $file" }
+    } catch {
+        Write-Warn "Could not set global instructions in ${file}: $_"
+    }
+}
+Set-GlobalInstructions
+
 Write-Host ""
 Write-HR
 Write-Success "Installed:"

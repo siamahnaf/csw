@@ -122,6 +122,262 @@ ensure_account_dialog_env() {
 }
 ensure_account_dialog_env
 
+# ---- Global Claude instructions (CLAUDE.md) ----
+# Claude Code reads ~/.claude/CLAUDE.md in every project. csw only manages the
+# lines between its two markers; everything else in the file is left alone.
+# Keep this list in sync with install-windows.ps1.
+INSTRUCTION_PRESETS=(
+  "Do not install any package, app, extension, etc. without asking the user."
+  "Write code that follows the existing code style."
+  "Do not generate or migrate database schema changes."
+  "Do not run any query on database data unless I ask."
+  "Do not write code when you are confused; ask for details first."
+  "Do not commit or push unless I ask."
+  "Ask before deleting files, dropping data, or running anything else that is hard to undo."
+  "If a request is unclear in a way that would change the result, ask me before starting."
+  "Ask before adding a new dependency."
+  "Ask before creating a private package."
+  "Keep code comments to one short line or less. Do not add big multi-line comments."
+)
+
+# Text box on the terminal. Edits the ed_lines array in place.
+# Returns 0 when saved with Enter, 1 when skipped with Ctrl+C.
+edit_lines() {
+  local size rows cols width view old_tty ch seq rest pasting=0 result=0
+  local cy cx=0 top=0 cur_row=0 i
+  exec 3</dev/tty
+  old_tty="$(stty -g <&3)" || return 1
+  size="$(stty size <&3)"; rows="${size% *}"; cols="${size#* }"
+  (( rows > 0 )) || rows=24
+  (( cols > 0 )) || cols=80
+  width=$((cols - 7)); (( width < 10 )) && width=10
+  view=$((rows - 7));  (( view < 3 )) && view=3
+  cy=$((${#ed_lines[@]} - 1)); cx=${#ed_lines[cy]}
+
+  # Restore the terminal even if the installer dies mid-edit.
+  trap 'stty "$old_tty" <&3 2>/dev/null; printf "\033[?2004l" >/dev/tty; cleanup' EXIT
+  # `read -n` turns isig back on, so unbind Ctrl+C to receive it as a key.
+  stty -icanon -echo -isig min 1 time 0 intr undef <&3
+  printf '\033[?2004h' >/dev/tty   # bracketed paste: pasted newlines don't save
+
+  draw_lines
+  while IFS= read -rsn1 -d '' ch <&3; do
+    case "$ch" in
+      $'\n'|$'\r')
+        (( pasting )) || break
+        split_line ;;
+      $'\003') result=1; break ;;
+      $'\016') split_line ;;                                  # Ctrl+N
+      $'\001') cx=0 ;;                                        # Ctrl+A
+      $'\005') cx=${#ed_lines[cy]} ;;                         # Ctrl+E
+      $'\013'|$'\025') delete_line ;;                         # Ctrl+K, Ctrl+U
+      $'\177'|$'\010') backspace ;;
+      $'\033')
+        seq=""
+        IFS= read -rsn1 -d '' -t 1 ch <&3 || continue
+        if [[ "$ch" == $'\n' || "$ch" == $'\r' ]]; then        # Alt+Enter
+          split_line
+        elif [[ "$ch" == "[" || "$ch" == "O" ]]; then
+          while IFS= read -rsn1 -d '' -t 1 ch <&3; do
+            seq="$seq$ch"
+            [[ "$ch" == [A-Za-z~] ]] && break
+          done
+          case "$seq" in
+            A) (( cy > 0 )) && cy=$((cy - 1)) ;;
+            B) if (( cy < ${#ed_lines[@]} - 1 )); then cy=$((cy + 1))
+               elif [[ -n "${ed_lines[cy]}" ]]; then cx=${#ed_lines[cy]}; split_line; fi ;;
+            C) if (( cx < ${#ed_lines[cy]} )); then cx=$((cx + 1))
+               elif (( cy < ${#ed_lines[@]} - 1 )); then cy=$((cy + 1)); cx=0; fi ;;
+            D) if (( cx > 0 )); then cx=$((cx - 1))
+               elif (( cy > 0 )); then cy=$((cy - 1)); cx=${#ed_lines[cy]}; fi ;;
+            H|1~|7~) cx=0 ;;
+            F|4~|8~) cx=${#ed_lines[cy]} ;;
+            3~) if (( cx < ${#ed_lines[cy]} )); then cx=$((cx + 1)); backspace
+                elif (( cy < ${#ed_lines[@]} - 1 )); then cy=$((cy + 1)); cx=0; backspace; fi ;;
+            200~) pasting=1 ;;
+            201~) pasting=0 ;;
+          esac
+        fi ;;
+      *)
+        [[ "$ch" == $'\t' ]] && ch=" "
+        if [[ "$ch" != [[:cntrl:]] ]]; then
+          rest="${ed_lines[cy]}"
+          ed_lines[cy]="${rest:0:cx}$ch${rest:cx}"
+          cx=$((cx + 1))
+        fi ;;
+    esac
+    (( cx > ${#ed_lines[cy]} )) && cx=${#ed_lines[cy]}
+    (( pasting )) || draw_lines
+  done
+
+  printf '\033[?2004l' >/dev/tty
+  (( drawn - 1 > cur_row )) && printf '\033[%dB' "$((drawn - 1 - cur_row))" >/dev/tty
+  printf '\n\n' >/dev/tty
+  stty "$old_tty" <&3
+  exec 3<&-
+  trap cleanup EXIT
+  return "$result"
+}
+
+# The helpers below use the variables of edit_lines.
+split_line() {
+  local text="${ed_lines[cy]}"
+  for (( i = ${#ed_lines[@]}; i > cy + 1; i-- )); do ed_lines[i]="${ed_lines[i-1]}"; done
+  ed_lines[cy]="${text:0:cx}"
+  cy=$((cy + 1)); ed_lines[cy]="${text:cx}"; cx=0
+}
+
+delete_line() {
+  local last=$((${#ed_lines[@]} - 1))
+  for (( i = cy; i < last; i++ )); do ed_lines[i]="${ed_lines[i+1]}"; done
+  if (( last > 0 )); then unset "ed_lines[$last]"; else ed_lines[0]=""; fi
+  (( cy >= ${#ed_lines[@]} )) && cy=$((${#ed_lines[@]} - 1))
+  cx=${#ed_lines[cy]}
+}
+
+backspace() {
+  local text="${ed_lines[cy]}" row=$cy
+  if (( cx > 0 )); then
+    ed_lines[cy]="${text:0:cx-1}${text:cx}"; cx=$((cx - 1))
+  elif (( cy > 0 )); then
+    delete_line
+    cy=$((row - 1)); cx=${#ed_lines[cy]}
+    ed_lines[cy]="${ed_lines[cy]}$text"
+  fi
+}
+
+# Word-wrap every line, then draw the part that fits around the cursor.
+draw_lines() {
+  local out="" text part label start len want=0 col=0 total=0
+  local rows_out=()
+  for (( i = 0; i < ${#ed_lines[@]}; i++ )); do
+    text="${ed_lines[i]}"; start=0
+    printf -v label '%3d. ' "$((i + 1))"
+    while true; do
+      part="${text:start:width}"; len=${#part}
+      if (( start + len < ${#text} )) && [[ "$part" == *" "* ]]; then
+        part="${part% *} "; len=${#part}
+      fi
+      if (( i == cy && cx >= start )); then want=$total; col=$((cx - start + 5)); fi
+      rows_out[total]="$DIM$label$RESET$part"; total=$((total + 1))
+      label="     "; start=$((start + len))
+      (( start < ${#text} )) || break
+    done
+  done
+  (( want < top )) && top=$want
+  (( want >= top + view )) && top=$((want - view + 1))
+  (( top > 0 && total - top < view )) && top=$((total > view ? total - view : 0))
+  drawn=$((total - top)); (( drawn > view )) && drawn=$view
+
+  out=$'\r'
+  (( cur_row > 0 )) && out="$out"$'\033['"${cur_row}A"
+  out="$out"$'\033[J'
+  for (( i = 0; i < drawn; i++ )); do
+    (( i > 0 )) && out="$out"$'\n'
+    out="$out${rows_out[top+i]}"
+  done
+  cur_row=$((want - top))
+  (( drawn - 1 > cur_row )) && out="$out"$'\033['"$((drawn - 1 - cur_row))A"
+  out="$out"$'\r\033['"${col}C"
+  printf '%s' "$out" >/dev/tty
+}
+
+setup_global_instructions() {
+  local file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md"
+  local m_start="<!-- csw:instructions:start -->"
+  local m_end="<!-- csw:instructions:end -->"
+  local ed_lines=() drawn=0
+  local line i start_line="" end_line="" had_block=0 selected=0
+
+  step "Setting global Claude instructions..."
+
+  # stdin is the script itself under `curl | bash`, so talk to the terminal.
+  if ! ( : </dev/tty >/dev/tty ) 2>/dev/null; then
+    info "No terminal to ask on; skipped. Run the installer in a terminal to set them."
+    return 0
+  fi
+
+  if [[ -f "$file" ]]; then
+    start_line="$(grep -nxF -- "$m_start" "$file" | cut -d: -f1 || true)"
+    end_line="$(grep -nxF -- "$m_end" "$file" | cut -d: -f1 || true)"
+    if [[ -n "$start_line$end_line" ]]; then
+      if [[ ! "$start_line" =~ ^[0-9]+$ || ! "$end_line" =~ ^[0-9]+$ ]] || (( start_line >= end_line )); then
+        warn "The csw markers in $file are damaged; left unchanged."
+        return 0
+      fi
+      had_block=1
+    fi
+  fi
+
+  # On a re-run, start from what was saved last time.
+  if (( had_block )); then
+    while IFS= read -r line; do
+      [[ "$line" == "- "* ]] && ed_lines[${#ed_lines[@]}]="${line#- }"
+    done < <(sed -n "${start_line},${end_line}p" "$file")
+  else
+    ed_lines=("${INSTRUCTION_PRESETS[@]}")
+  fi
+  ed_lines[${#ed_lines[@]}]=""   # empty last line, ready to type on
+
+  {
+    printf '\n%sClaude will follow these in every project. Edit, add, or delete lines:%s\n' "$BOLD" "$RESET"
+    printf '%sEnter%s save   %sCtrl+N%s new line   %sCtrl+K%s delete line   %sCtrl+C%s skip\n\n' \
+      "$BOLD" "$RESET" "$BOLD" "$RESET" "$BOLD" "$RESET" "$BOLD" "$RESET"
+  } >/dev/tty
+  if ! edit_lines; then
+    info "Skipped; global instructions unchanged."
+    return 0
+  fi
+
+  # Tidy up: trim spaces, drop empty lines.
+  local kept=()
+  for (( i = 0; i < ${#ed_lines[@]}; i++ )); do
+    line="${ed_lines[i]}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    line="${line#- }"
+    if [[ -n "$line" ]]; then kept[selected]="$line"; selected=$((selected + 1)); fi
+  done
+  if (( selected == 0 && ! had_block )); then
+    info "The list is empty; global instructions unchanged."
+    return 0
+  fi
+
+  local new="$tmp/CLAUDE.md"
+  {
+    if (( had_block )); then
+      sed -n "1,${start_line}p" "$file" | sed '$d'
+    elif [[ -s "$file" ]]; then
+      cat "$file"
+      [[ -n "$(tail -c 1 "$file")" ]] && echo
+      echo
+    fi
+    if (( selected > 0 )); then
+      printf '%s\n# Global instructions\n\n' "$m_start"
+      printf -- '- %s\n' "${kept[@]}"
+      printf '%s\n' "$m_end"
+    fi
+    if (( had_block )); then sed "1,${end_line}d" "$file"; fi
+  } > "$new" || { warn "Could not prepare the new CLAUDE.md; left unchanged."; return 0; }
+
+  if [[ -f "$file" ]]; then
+    cp -f "$file" "$file.bak" || { warn "Could not back up $file; left unchanged."; return 0; }
+  else
+    mkdir -p "$(dirname "$file")" || { warn "Could not create the folder for $file."; return 0; }
+  fi
+  # Write through the existing file so a symlinked CLAUDE.md stays a symlink.
+  if cat "$new" > "$file"; then
+    if (( selected > 0 )); then
+      success "Saved $selected global instruction(s) to $file"
+    else
+      success "Removed the csw instructions from $file"
+    fi
+  else
+    warn "Could not write $file. Backup, if there was a file: $file.bak"
+  fi
+}
+setup_global_instructions || warn "Could not set global instructions; csw itself is installed."
+
 hr
 success "Installed:"
 kv "Binary"   "$BIN_DIR/csw"
