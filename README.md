@@ -60,7 +60,7 @@ Both installers add Claude Code's official `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1
 
 ### Global Claude instructions
 
-During install, csw opens a text box already filled with ready-made instructions for Claude, such as "Do not commit or push unless I ask." Claude Code follows them in every project. Edit the text as you like:
+During install, csw opens a text box already filled with ready-made instructions for Claude, grouped under headings, such as "Do not commit or push changes unless explicitly asked." Claude Code follows them in every project. Edit the text as you like, and start a line with `###` to make it a heading:
 
 | Key | What it does |
 | --- | --- |
@@ -70,7 +70,7 @@ During install, csw opens a text box already filled with ready-made instructions
 | `Enter` | Save |
 | `Ctrl+C` | Skip, change nothing |
 
-They are saved to `~/.claude/CLAUDE.md`, between two `csw:instructions` markers. Anything else in that file is kept, and the previous version is backed up to `CLAUDE.md.bak`. To edit them later, run the installer again; it opens with your saved list. Without a terminal (for example, in CI), this step is skipped.
+They are saved to `~/.claude/CLAUDE.md`, between two `global-instructions` markers (older `csw:instructions` markers are replaced when you save). Anything else in that file is kept, and the previous version is backed up to `CLAUDE.md.bak`. To edit them later, run the installer again; it opens with your saved list. Without a terminal (for example, in CI), this step is skipped.
 
 Uninstalling csw leaves the instructions in place. To remove them, delete the marked block from `CLAUDE.md`.
 

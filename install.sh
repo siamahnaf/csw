@@ -123,21 +123,22 @@ ensure_account_dialog_env() {
 ensure_account_dialog_env
 
 # ---- Global Claude instructions (CLAUDE.md) ----
-# Claude Code reads ~/.claude/CLAUDE.md in every project. csw only manages the
-# lines between its two markers; everything else in the file is left alone.
-# Keep this list in sync with install-windows.ps1.
+# csw only manages the lines between its markers. Keep in sync with install-windows.ps1.
 INSTRUCTION_PRESETS=(
-  "Do not install any package, app, extension, etc. without asking the user."
-  "Write code that follows the existing code style."
-  "Do not generate or migrate database schema changes."
-  "Do not run any query on database data unless I ask."
-  "Do not write code when you are confused; ask for details first."
-  "Do not commit or push unless I ask."
-  "Ask before deleting files, dropping data, or running anything else that is hard to undo."
-  "If a request is unclear in a way that would change the result, ask me before starting."
-  "Ask before adding a new dependency."
-  "Ask before creating a private package."
-  "Keep code comments to one short line or less. Do not add big multi-line comments."
+  '### Permissions & Safety'
+  'Ask before installing any packages, dependencies (global or project-level), apps, or extensions.'
+  'Ask before creating a new private package inside the Turborepo `packages` folder.'
+  'Ask before deleting files, dropping data, or performing any irreversible action.'
+  'Do not generate or migrate database schema changes, and do not run database queries unless explicitly asked.'
+  'Do not commit or push changes unless explicitly asked.'
+  '### Workflow & Communication'
+  'If a request is ambiguous or could lead to unintended results, ask for clarification before writing code.'
+  'A Claude browser extension is installed for testing—ask before running browser tests, and never install a headless browser.'
+  '### Code Style & Architecture'
+  'Follow the existing coding style of the project.'
+  'Use existing components, utilities and codes from the `packages` folder when available; ask before creating new ones.'
+  'Use Tailwind CSS v4 syntax and class styles.'
+  'Keep code comments concise (one line max). When editing files, shorten lengthy comments and remove unnecessary ones.'
 )
 
 # Text box on the terminal. Edits the ed_lines array in place.
@@ -151,7 +152,7 @@ edit_lines() {
   (( rows > 0 )) || rows=24
   (( cols > 0 )) || cols=80
   width=$((cols - 7)); (( width < 10 )) && width=10
-  view=$((rows - 7));  (( view < 3 )) && view=3
+  view=$((rows - 8));  (( view < 3 )) && view=3
   cy=$((${#ed_lines[@]} - 1)); cx=${#ed_lines[cy]}
 
   # Restore the terminal even if the installer dies mid-edit.
@@ -284,10 +285,11 @@ draw_lines() {
 
 setup_global_instructions() {
   local file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md"
-  local m_start="<!-- csw:instructions:start -->"
-  local m_end="<!-- csw:instructions:end -->"
+  local m_start="<!-- global-instructions:start -->"
+  local m_end="<!-- global-instructions:end -->"
+  local find_start="$m_start" find_end="$m_end"
   local ed_lines=() drawn=0
-  local line i start_line="" end_line="" had_block=0 selected=0
+  local line i start_line="" end_line="" had_block=0 selected=0 count=0
 
   step "Setting global Claude instructions..."
 
@@ -298,11 +300,16 @@ setup_global_instructions() {
   fi
 
   if [[ -f "$file" ]]; then
-    start_line="$(grep -nxF -- "$m_start" "$file" | cut -d: -f1 || true)"
-    end_line="$(grep -nxF -- "$m_end" "$file" | cut -d: -f1 || true)"
+    # Markers written by csw 3.1.0; saving replaces them.
+    if ! grep -qxF -e "$m_start" -e "$m_end" "$file"; then
+      find_start="<!-- csw:instructions:start -->"
+      find_end="<!-- csw:instructions:end -->"
+    fi
+    start_line="$(grep -nxF -- "$find_start" "$file" | cut -d: -f1 || true)"
+    end_line="$(grep -nxF -- "$find_end" "$file" | cut -d: -f1 || true)"
     if [[ -n "$start_line$end_line" ]]; then
       if [[ ! "$start_line" =~ ^[0-9]+$ || ! "$end_line" =~ ^[0-9]+$ ]] || (( start_line >= end_line )); then
-        warn "The csw markers in $file are damaged; left unchanged."
+        warn "The instruction markers in $file are damaged; left unchanged."
         return 0
       fi
       had_block=1
@@ -312,7 +319,7 @@ setup_global_instructions() {
   # On a re-run, start from what was saved last time.
   if (( had_block )); then
     while IFS= read -r line; do
-      [[ "$line" == "- "* ]] && ed_lines[${#ed_lines[@]}]="${line#- }"
+      if [[ "$line" == "- "* || "$line" == "##"* ]]; then ed_lines[${#ed_lines[@]}]="${line#- }"; fi
     done < <(sed -n "${start_line},${end_line}p" "$file")
   else
     ed_lines=("${INSTRUCTION_PRESETS[@]}")
@@ -321,6 +328,7 @@ setup_global_instructions() {
 
   {
     printf '\n%sClaude will follow these in every project. Edit, add, or delete lines:%s\n' "$BOLD" "$RESET"
+    printf 'Start a line with ### to make it a heading.\n'
     printf '%sEnter%s save   %sCtrl+N%s new line   %sCtrl+K%s delete line   %sCtrl+C%s skip\n\n' \
       "$BOLD" "$RESET" "$BOLD" "$RESET" "$BOLD" "$RESET" "$BOLD" "$RESET"
   } >/dev/tty
@@ -336,8 +344,12 @@ setup_global_instructions() {
     line="${line#"${line%%[![:space:]]*}"}"
     line="${line%"${line##*[![:space:]]}"}"
     line="${line#- }"
-    if [[ -n "$line" ]]; then kept[selected]="$line"; selected=$((selected + 1)); fi
+    if [[ -n "$line" ]]; then
+      kept[selected]="$line"; selected=$((selected + 1))
+      [[ "$line" == "##"* ]] || count=$((count + 1))
+    fi
   done
+  (( count > 0 )) || selected=0   # only headings left
   if (( selected == 0 && ! had_block )); then
     info "The list is empty; global instructions unchanged."
     return 0
@@ -353,8 +365,11 @@ setup_global_instructions() {
       echo
     fi
     if (( selected > 0 )); then
-      printf '%s\n# Global instructions\n\n' "$m_start"
-      printf -- '- %s\n' "${kept[@]}"
+      printf '%s\n# Global instructions\n' "$m_start"
+      [[ "${kept[0]}" == "##"* ]] || echo
+      for line in "${kept[@]}"; do
+        if [[ "$line" == "##"* ]]; then printf '\n%s\n' "$line"; else printf -- '- %s\n' "$line"; fi
+      done
       printf '%s\n' "$m_end"
     fi
     if (( had_block )); then sed "1,${end_line}d" "$file"; fi
@@ -368,9 +383,9 @@ setup_global_instructions() {
   # Write through the existing file so a symlinked CLAUDE.md stays a symlink.
   if cat "$new" > "$file"; then
     if (( selected > 0 )); then
-      success "Saved $selected global instruction(s) to $file"
+      success "Saved $count global instruction(s) to $file"
     else
-      success "Removed the csw instructions from $file"
+      success "Removed the global instructions from $file"
     fi
   else
     warn "Could not write $file. Backup, if there was a file: $file.bak"

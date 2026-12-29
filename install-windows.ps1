@@ -157,21 +157,22 @@ function Set-AccountDialogEnv {
 Set-AccountDialogEnv
 
 # Global Claude instructions (CLAUDE.md).
-# Claude Code reads ~/.claude/CLAUDE.md in every project. csw only manages the
-# lines between its two markers; everything else in the file is left alone.
-# Keep this list in sync with install.sh.
+# csw only manages the lines between its markers. Keep in sync with install.sh.
 $INSTRUCTION_PRESETS = @(
-    "Do not install any package, app, extension, etc. without asking the user.",
-    "Write code that follows the existing code style.",
-    "Do not generate or migrate database schema changes.",
-    "Do not run any query on database data unless I ask.",
-    "Do not write code when you are confused; ask for details first.",
-    "Do not commit or push unless I ask.",
-    "Ask before deleting files, dropping data, or running anything else that is hard to undo.",
-    "If a request is unclear in a way that would change the result, ask me before starting.",
-    "Ask before adding a new dependency.",
-    "Ask before creating a private package.",
-    "Keep code comments to one short line or less. Do not add big multi-line comments."
+    '### Permissions & Safety',
+    'Ask before installing any packages, dependencies (global or project-level), apps, or extensions.',
+    'Ask before creating a new private package inside the Turborepo `packages` folder.',
+    'Ask before deleting files, dropping data, or performing any irreversible action.',
+    'Do not generate or migrate database schema changes, and do not run database queries unless explicitly asked.',
+    'Do not commit or push changes unless explicitly asked.',
+    '### Workflow & Communication',
+    'If a request is ambiguous or could lead to unintended results, ask for clarification before writing code.',
+    "A Claude browser extension is installed for testing$([char]0x2014)ask before running browser tests, and never install a headless browser.",
+    '### Code Style & Architecture',
+    'Follow the existing coding style of the project.',
+    'Use existing components, utilities and codes from the `packages` folder when available; ask before creating new ones.',
+    'Use Tailwind CSS v4 syntax and class styles.',
+    'Keep code comments concise (one line max). When editing files, shorten lengthy comments and remove unnecessary ones.'
 )
 
 # Text box in the console. Edits $Lines in place.
@@ -180,7 +181,7 @@ function Edit-Lines {
     param([System.Collections.Generic.List[string]]$Lines)
 
     $width = [Math]::Max(10, [Console]::WindowWidth - 7)
-    $view  = [Math]::Max(3, [Console]::WindowHeight - 7)
+    $view  = [Math]::Max(3, [Console]::WindowHeight - 8)
     $cy = $Lines.Count - 1; $cx = $Lines[$cy].Length
     $first = 0; $drawn = 1; $originTop = [Console]::CursorTop
     $oldCtrlC = [Console]::TreatControlCAsInput
@@ -291,8 +292,10 @@ function Edit-Lines {
 function Set-GlobalInstructions {
     $configDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE ".claude" }
     $file      = Join-Path $configDir "CLAUDE.md"
-    $mStart    = "<!-- csw:instructions:start -->"
-    $mEnd      = "<!-- csw:instructions:end -->"
+    $mStart    = "<!-- global-instructions:start -->"
+    $mEnd      = "<!-- global-instructions:end -->"
+    $findStart = $mStart
+    $findEnd   = $mEnd
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
     Write-Step "Setting global Claude instructions..."
@@ -303,12 +306,17 @@ function Set-GlobalInstructions {
 
     try {
         $raw    = if (Test-Path $file) { [System.IO.File]::ReadAllText($file) } else { "" }
-        $starts = [regex]::Matches($raw, "(?m)^" + [regex]::Escape($mStart) + "\r?$")
-        $ends   = [regex]::Matches($raw, "(?m)^" + [regex]::Escape($mEnd) + "\r?$")
+        # Markers written by csw 3.1.0; saving replaces them.
+        if ($raw -notmatch "(?m)^<!-- global-instructions:(start|end) -->\r?$") {
+            $findStart = "<!-- csw:instructions:start -->"
+            $findEnd   = "<!-- csw:instructions:end -->"
+        }
+        $starts = [regex]::Matches($raw, "(?m)^" + [regex]::Escape($findStart) + "\r?$")
+        $ends   = [regex]::Matches($raw, "(?m)^" + [regex]::Escape($findEnd) + "\r?$")
         $hadBlock = $false
         if ($starts.Count -gt 0 -or $ends.Count -gt 0) {
             if ($starts.Count -ne 1 -or $ends.Count -ne 1 -or $starts[0].Index -ge $ends[0].Index) {
-                Write-Warn "The csw markers in $file are damaged; left unchanged."
+                Write-Warn "The instruction markers in $file are damaged; left unchanged."
                 return
             }
             $hadBlock = $true
@@ -320,6 +328,7 @@ function Set-GlobalInstructions {
             $block = $raw.Substring($starts[0].Index, $ends[0].Index - $starts[0].Index)
             foreach ($l in ($block -split "\r?\n")) {
                 if ($l.StartsWith("- ")) { $items.Add($l.Substring(2)) }
+                elseif ($l.StartsWith("##")) { $items.Add($l) }
             }
         } else {
             foreach ($p in $INSTRUCTION_PRESETS) { $items.Add($p) }
@@ -328,6 +337,7 @@ function Set-GlobalInstructions {
 
         Write-Host ""
         Write-Host "Claude will follow these in every project. Edit, add, or delete lines:"
+        Write-Host "Start a line with ### to make it a heading."
         Write-Host "Enter save   Ctrl+N new line   Ctrl+K delete line   Ctrl+C skip" -ForegroundColor DarkGray
         Write-Host ""
         if (-not (Edit-Lines -Lines $items)) {
@@ -336,6 +346,8 @@ function Set-GlobalInstructions {
         }
 
         $selected = @($items | ForEach-Object { $_.Trim() -replace '^- ', '' } | Where-Object { $_ })
+        $count = @($selected | Where-Object { -not $_.StartsWith("##") }).Count
+        if ($count -eq 0) { $selected = @() }   # only headings left
         if ($selected.Count -eq 0 -and -not $hadBlock) {
             Write-Info "The list is empty; global instructions unchanged."
             return
@@ -344,11 +356,16 @@ function Set-GlobalInstructions {
         $nl = if ($raw.Contains("`r`n") -or $raw -eq "") { "`r`n" } else { "`n" }
         $newBlock = ""
         if ($selected.Count -gt 0) {
-            $lines = @($mStart, "# Global instructions", "") + @($selected | ForEach-Object { "- " + $_ }) + @($mEnd)
+            $lines = @($mStart, "# Global instructions")
+            if (-not $selected[0].StartsWith("##")) { $lines += "" }
+            foreach ($l in $selected) {
+                if ($l.StartsWith("##")) { $lines += @("", $l) } else { $lines += "- " + $l }
+            }
+            $lines += $mEnd
             $newBlock = ($lines -join $nl) + $nl
         }
         if ($hadBlock) {
-            $after = $raw.Substring($ends[0].Index + $mEnd.Length) -replace '^\r?\n', ''
+            $after = $raw.Substring($ends[0].Index + $findEnd.Length) -replace '^\r?\n', ''
             $out   = $raw.Substring(0, $starts[0].Index) + $newBlock + $after
         } elseif ($raw -ne "") {
             $gap = if ($raw.EndsWith("`n")) { $nl } else { $nl + $nl }
@@ -360,8 +377,8 @@ function Set-GlobalInstructions {
         if (Test-Path $file) { Copy-Item $file "$file.bak" -Force }
         elseif (-not (Test-Path $configDir)) { New-Item -ItemType Directory -Path $configDir -Force | Out-Null }
         [System.IO.File]::WriteAllText($file, $out, $utf8NoBom)
-        if ($selected.Count -gt 0) { Write-Success "Saved $($selected.Count) global instruction(s) to $file" }
-        else { Write-Success "Removed the csw instructions from $file" }
+        if ($selected.Count -gt 0) { Write-Success "Saved $count global instruction(s) to $file" }
+        else { Write-Success "Removed the global instructions from $file" }
     } catch {
         Write-Warn "Could not set global instructions in ${file}: $_"
     }
